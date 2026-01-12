@@ -1,0 +1,148 @@
+version: '3.9'
+
+services:
+  # --- INFRASTRUCTURE (Bases de données & Message Broker) ---
+  
+  # Base de données unique pour les 3 services (User, Book, Emprunt)
+  mysqldb:
+    image: mysql:8.0
+    container_name: mysqldb
+    ports:
+      - "3307:3306" # Mappé sur 3307 pour éviter conflit avec votre MySQL local
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      # Astuce : On crée les 3 bases au démarrage
+      MYSQL_DATABASE: db_emprunter 
+    # Pour initialiser les autres bases (db_user, db_book) si besoin, 
+    # vous pouvez ajouter un script SQL dans /docker-entrypoint-initdb.d
+    networks:
+      - library-network
+
+  # Zookeeper (Cerveau de Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:latest
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - library-network
+
+  # Kafka (Le transporteur de messages)
+  kafka:
+    image: confluentinc/cp-kafka:latest
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_INTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    networks:
+      - library-network
+
+  # --- SOCLE TECHNIQUE ---
+
+  # 1. Config Server (Doit démarrer en premier pour donner les configs)
+  config-server:
+    build: ./config-server
+    container_name: config-server
+    ports:
+      - "8888:8888"
+    volumes:
+      - "E:/ayoub/0-1Master/M2SI/2eme_annee/S3/0_Partie2/Micro services/TP1/config-repo:/config-repo"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - library-network
+
+  # 2. Eureka Server (Dépend du Config Server)
+  eureka-server:
+    build: ./eureka-server
+    container_name: eureka-server
+    ports:
+      - "8761:8761"
+    depends_on:
+      config-server:
+        condition: service_healthy
+    networks:
+      - library-network
+
+  # 3. API Gateway
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    depends_on:
+      - eureka-server
+      - config-server
+    networks:
+      - library-network
+
+  # --- MICROSERVICES MÉTIER ---
+
+  user-service:
+    build: ./user-microservice
+    container_name: user-service
+    ports:
+      - "8082:8082"
+    depends_on:
+      - mysqldb
+      - eureka-server
+      - config-server
+    restart: on-failure
+    networks:
+      - library-network
+
+  book-service:
+    build: ./book-microservice
+    container_name: book-service
+    ports:
+      - "8081:8081"
+    depends_on:
+      - mysqldb
+      - eureka-server
+      - config-server
+    restart: on-failure
+    networks:
+      - library-network
+
+  emprunt-service:
+    build: ./emprunt-microservice
+    container_name: emprunt-service
+    ports:
+      - "8083:8083"
+    depends_on:
+      - mysqldb
+      - kafka        # Il a besoin de Kafka pour produire le message
+      - eureka-server
+      - config-server
+    restart: on-failure
+    networks:
+      - library-network
+
+  # 4. Le nouveau Notification Service
+  notification-service:
+    build: ./notification-service
+    container_name: notification-service
+    ports:
+      - "8084:8084"
+    depends_on:
+      - kafka        # Il a besoin de Kafka pour consommer le message
+      - eureka-server
+      - config-server
+    restart: on-failure
+    networks:
+      - library-network
+
+networks:
+  library-network:
+    driver: bridge

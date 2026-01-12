@@ -1,0 +1,12 @@
+target/
+.mvn/
+mvnw
+mvnw.cmd
+.idea/
+*.iml
+.vscode/
+.metals/
+.bloop/
+*.log
+**/.DS_Store
+**/thumbs.db
